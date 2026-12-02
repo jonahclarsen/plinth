@@ -93,7 +93,9 @@ fn store(window: &WebviewWindow, image: &NSImage) -> Result<(), String> {
         return Ok(());
     }
     let ns = ns_window(window).ok_or("The desktop window is unavailable")?;
-    let content = ns.contentView().ok_or("The desktop window has no content")?;
+    let content = ns
+        .contentView()
+        .ok_or("The desktop window has no content")?;
     content.setWantsLayer(true);
     let parent = content.layer().ok_or("The desktop window has no layer")?;
     STILLS.with_borrow_mut(|stills| {
