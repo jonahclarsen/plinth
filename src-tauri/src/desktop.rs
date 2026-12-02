@@ -8,6 +8,35 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 #[path = "desktop/cursor.rs"]
 mod cursor;
 
+#[cfg(target_os = "macos")]
+#[path = "desktop/still.rs"]
+mod still;
+
+/// Keep a flat picture of the resting desktop to show until its webview repaints.
+#[tauri::command]
+pub async fn capture_desktop(window: tauri::WebviewWindow) -> Result<(), String> {
+    if !window.label().starts_with("desktop-") {
+        return Err("Only desktop windows can be captured".into());
+    }
+    #[cfg(target_os = "macos")]
+    still::capture(window).await?;
+    Ok(())
+}
+
+/// The webview has painted again since the given `desktop-visible` event.
+#[tauri::command]
+pub fn reveal_desktop(window: tauri::WebviewWindow, generation: u64) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let app = window.app_handle().clone();
+        app.run_on_main_thread(move || still::reveal(&window, generation))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, generation);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_desktop_cursor(
     window: tauri::WebviewWindow,
@@ -358,6 +387,7 @@ pub fn start_pointer_tracking(app: AppHandle) {
                             eprintln!("Could not update desktop displays: {error}");
                         }
                     }
+                    still::update(&handle);
                     use objc2::MainThreadMarker;
                     use objc2_app_kit::{NSEvent, NSWindow, NSWorkspace};
                     let Some(mtm) = MainThreadMarker::new() else {

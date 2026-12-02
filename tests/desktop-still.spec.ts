@@ -1,0 +1,64 @@
+import { test, expect } from '@playwright/test'
+import { demoAlbums } from '../src/lib/demo'
+import { defaultSettings } from '../src/lib/types'
+
+test('the resting desktop is captured once settled and lifted after it paints', async ({ page }) => {
+ await page.addInitScript(({ albums, settings }) => {
+  const callbacks = new Map<number, (event: unknown) => void>()
+  const listeners: { event: string; handler: number }[] = []
+  const calls: { command: string; args: any; enlarged: number }[] = []
+  let next = 1
+  Object.assign(window, {
+   isTauri: true,
+   __TAURI_INTERNALS__: {
+    metadata: { currentWindow: { label: 'desktop-test' }, currentWebview: { label: 'desktop-test' } },
+    transformCallback: (fn: (event: unknown) => void) => { const id = next++; callbacks.set(id, fn); return id },
+    unregisterCallback: (id: number) => callbacks.delete(id),
+    convertFileSrc: (path: string) => path.slice(path.indexOf('data:image/')),
+    invoke: async (command: string, args: any = {}) => {
+     if (command === 'get_library') return { dataDir: '/synthetic-demo', library: { albums, settings } }
+     if (command === 'get_displays') return []
+     if (command === 'plugin:event|listen') { listeners.push(args); return next++ }
+     if (command === 'capture_desktop' || command === 'reveal_desktop') calls.push({ command, args, enlarged: document.querySelectorAll('.enlarged').length })
+     return null
+    }
+   },
+   __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+   calls,
+   emitTest: (event: string, payload: unknown) => { for (const l of listeners.filter(l => l.event === event)) callbacks.get(l.handler)?.({ event, id: l.handler, payload }) }
+  })
+ }, { albums: demoAlbums, settings: { ...defaultSettings, hoverSpeed: 1 } })
+ await page.goto('/?desktop=1')
+ await expect(page.locator('.desktop-cell')).toHaveCount(demoAlbums.length)
+ const emit = (event: string, payload: unknown) => page.evaluate(([event, payload]) => (window as any).emitTest(event, payload), [event, payload] as const)
+ const calls = (command: string) => page.evaluate(command => (window as any).calls.filter((c: any) => c.command === command), command)
+ const box = (await page.locator('.desktop-cell').first().boundingBox())!
+ const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2, foregroundAllowed: true }
+
+ // Hovering postpones the capture until the covers are back at rest.
+ await emit('desktop-pointer', { ...pointer, visible: true })
+ await expect(page.locator('.enlarged')).toHaveCount(1)
+ await page.waitForTimeout(1800)
+ const early = (await calls('capture_desktop')).length
+ await emit('desktop-pointer', { ...pointer, visible: false })
+ await expect.poll(async () => (await calls('capture_desktop')).length).toBe(early + 1)
+ expect((await calls('capture_desktop')).every((c: any) => c.enlarged === 0)).toBe(true)
+
+ // Unchanged artwork is not captured again.
+ await emit('desktop-pointer', { ...pointer, visible: true })
+ await emit('desktop-pointer', { ...pointer, visible: false })
+ await page.waitForTimeout(2000)
+ expect((await calls('capture_desktop')).length).toBe(early + 1)
+
+ // A changed layout is.
+ await page.setViewportSize({ width: 1000, height: 700 })
+ await expect.poll(async () => (await calls('capture_desktop')).length).toBe(early + 2)
+
+ // Hover waits for the still to lift.
+ await emit('desktop-visible', 4)
+ await emit('desktop-pointer', { ...pointer, visible: true })
+ await expect(page.locator('.enlarged')).toHaveCount(0)
+ await expect.poll(() => calls('reveal_desktop')).toMatchObject([{ args: { generation: 4 } }])
+ await emit('desktop-pointer', { ...pointer, visible: true })
+ await expect(page.locator('.enlarged')).toHaveCount(1)
+})

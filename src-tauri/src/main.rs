@@ -859,6 +859,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop::set_desktop_cursor,
+            desktop::capture_desktop,
+            desktop::reveal_desktop,
             hide_window,
             quit_app,
             replace_artwork,

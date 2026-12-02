@@ -5,7 +5,7 @@
  import { desktopCoverSize, desktopSpacing } from './spacing'
  import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
  import { coverUrl, native, openAlbum } from './api'
- import { swingScale } from './motion'
+ import { scaleOf, swingScale } from './motion'
  import { neighborPush, type Cell } from './push'
  import { ordered, shuffleSeed, today, type Layout, type Library } from './types'
  export let library: Library
@@ -55,7 +55,7 @@
    const pointing=!!id||!!document.elementFromPoint(x,y)?.closest('button.desktop-cover')
    void invoke('set_desktop_cursor',{x,y,pointing}).catch(error=>console.error('Desktop cursor:',error))
   }
-  if(!visible || !settings.hoverEnabled) {hovered='';return}
+  if(!visible || covered || !settings.hoverEnabled) {hovered='';return}
   // Use the unscaled grid cells so enlarged artwork does not shift the hit target.
   hovered=id;pointer={x,y}
  }
@@ -70,6 +70,45 @@
   }
   return x>=left&&x<right&&y>=top&&y<bottom?nearest:''
  }
+ // While its Space is hidden, WebKit drops the desktop's artwork and needs a moment to decode
+ // it again. Native code covers that moment with a still of the resting desktop, captured
+ // after each change to it, even while hidden (where animation frames don't run).
+ let covered=false,stillSaved='',stillTimer:ReturnType<typeof setTimeout>
+ // Returning paints every cover in one pass, so the still never lifts on half-decoded artwork.
+ let decoding:'sync'|'auto'=document.hidden?'sync':'auto'
+ $: stillKey=JSON.stringify([albums.map(a=>[a.id,coverUrl(a)]),layout,spacing,coverSize,width,height])
+ $: if(native&&!preview){stillKey;activeHover;scheduleStill()}
+ function scheduleStill(){clearTimeout(stillTimer);if(stillKey!==stillSaved)stillTimer=setTimeout(()=>void captureStill(),1000+500/(settings.hoverSpeed??1))}
+ function resting(){return !activeHover&&Array.from(grid.querySelectorAll<HTMLElement>('.desktop-cell')).every(el=>{const o=push.offset(el);return Math.abs(scaleOf(el.firstElementChild)-1)<.001&&!o.x&&!o.y&&o.k===1})}
+ async function captureStill(){
+  const key=stillKey
+  if(!grid||!resting())return
+  await Promise.all(Array.from(grid.querySelectorAll('img'),img=>img.complete||new Promise(done=>{img.addEventListener('load',done,{once:true});img.addEventListener('error',done,{once:true})})))
+  if(key!==stillKey||!grid||!resting())return
+  try{await invoke('capture_desktop')}catch(error){console.error('Desktop still:',error);return}
+  if(key!==stillKey)return
+  if(resting())stillSaved=key
+  else scheduleStill()
+ }
+ const frame=()=>new Promise(requestAnimationFrame)
+ async function painted(){await frame();await frame()}
+ async function reveal(generation:number){
+  covered=true
+  await painted()
+  // Allow the repainted layers to reach the screen; lifting the identical still is invisible.
+  await new Promise(done=>setTimeout(done,500))
+  covered=false
+  await invoke('reveal_desktop',{generation}).catch(error=>console.error('Desktop still:',error))
+  scheduleStill()
+ }
+ onMount(()=>{
+  if(!native||preview)return
+  let alive=true,dispose=()=>{}
+  const visibility=async()=>{if(document.hidden)decoding='sync';else{await painted();if(!document.hidden)decoding='auto'}}
+  document.addEventListener('visibilitychange',visibility)
+  getCurrentWebviewWindow().listen<number>('desktop-visible',e=>void reveal(e.payload)).then(fn=>{if(alive)dispose=fn;else fn()})
+  return()=>{alive=false;dispose();clearTimeout(stillTimer);document.removeEventListener('visibilitychange',visibility)}
+ })
  function clicked(e:MouseEvent) {
   const target=(e.target as HTMLElement).closest<HTMLElement>('button.desktop-cover')
   // Keyboard activation has no pointer position; use the focused cover.
@@ -99,7 +138,7 @@
    {#if preview}
    <div use:swingScale={{active:activeHover===album.id,factor:settings.hoverScale,speed:settings.hoverSpeed??1,radius:layout.radius,roundedOnHover:layout.roundedOnHover??false}} class:enlarged={activeHover===album.id} class="desktop-cover" role="img" aria-label={`Preview ${album.title} by ${album.artist}`}></div>
    {:else}
-   <button use:swingScale={{active:activeHover===album.id,factor:settings.hoverScale,speed:settings.hoverSpeed??1,radius:layout.radius,roundedOnHover:layout.roundedOnHover??false}} class:enlarged={activeHover===album.id} class="desktop-cover" onfocus={()=>hovered=album.id} onblur={()=>hovered=''} aria-label={`Open ${album.title} by ${album.artist}`} title={`${album.artist} — ${album.title}`}><img src={coverUrl(album)} alt={album.title} draggable="false"/></button>
+   <button use:swingScale={{active:activeHover===album.id,factor:settings.hoverScale,speed:settings.hoverSpeed??1,radius:layout.radius,roundedOnHover:layout.roundedOnHover??false}} class:enlarged={activeHover===album.id} class="desktop-cover" onfocus={()=>hovered=album.id} onblur={()=>hovered=''} aria-label={`Open ${album.title} by ${album.artist}`} title={`${album.artist} — ${album.title}`}><img {decoding} src={coverUrl(album)} alt={album.title} draggable="false"/></button>
    {/if}
   </div>
  {/each}
