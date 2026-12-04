@@ -1,6 +1,6 @@
 # Working on Plinth
 
-- Always rebuild, relaunch, commit, and push after changes.
+- After every change, build and install the standalone app in `/Applications` (`pnpm install:app`), then quit any running Plinth and launch `/Applications/Plinth.app`; also commit and push.
 - Always make changes in a separate Git worktree. When finished and verified, merge them into main and push main. Then remove your worktree.
 - Whenever changing the UI, update the relevant README screenshot with a freshly rendered WebP. The README has a website-preview hero captured from the unchanged website source and assets (fake Mac wallpaper, exported local albums, one enlarged on hover); do not override its artwork list, columns, row count, or styling. It also has light-mode Collection and Stats captures. Never replace the published hero with a synthetic desktop or generic covers. The user has authorized their local albums in these rendered captures; read the library without modifying it and never commit databases or individual artwork files. Synthetic demo captures remain the default for tests.
 - Prefer pnpm over npm.
@@ -12,7 +12,7 @@
 
 - Defer startup restoration/show until Tao’s queued window-creation positioning finishes, then restore size and center synchronously on the macOS main thread. Tao also queues `set_size`, so following it immediately with `center()` can center the old dimensions. Verify startup and visible placement with the isolated `window-placement` example, including the macOS dev app runner.
 
-- For normal local use, install the standalone release with `pnpm install:app`. Never install or restart the development daemon unless the user specifically requests live development. A `tauri dev` executable depends on Vite and must not replace the standalone app.
+- For normal local use, install the standalone release in `/Applications` with `pnpm install:app`. Never install or restart the development daemon unless the user specifically requests live development. A `tauri dev` executable depends on Vite and must not replace the standalone app.
 
 - Keep the development supervisor outside the registered app bundle; otherwise Launch Services can deliver Music links to the watcher rather than Tauri. Start as `LSUIElement`, keep startup/link handling hidden, and apply the saved icon before exposing the Dock for an explicit editor action.
 

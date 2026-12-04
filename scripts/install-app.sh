@@ -5,7 +5,7 @@ script_dir="${0:A:h}"
 repo_dir="${script_dir:h}"
 target_dir="${CARGO_TARGET_DIR:-$repo_dir/src-tauri/target}"
 source_app="${1:-$target_dir/release/bundle/macos/Plinth.app}"
-app_dir="$HOME/Applications"
+app_dir="/Applications"
 app_path="$app_dir/Plinth.app"
 
 if [[ ! -d "$source_app/Contents/MacOS" ]]; then
@@ -50,5 +50,14 @@ if ! /bin/mv "$staged_app" "$app_path"; then
   fi
   exit 1
 fi
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app_path"
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+# Earlier releases installed in ~/Applications. Keep one registered copy, so Music
+# links and login always reach this one.
+legacy_app="$HOME/Applications/Plinth.app"
+if [[ -d "$legacy_app/Contents/MacOS" ]]; then
+  "$lsregister" -u "$legacy_app" 2>/dev/null || true
+  mkdir -p "$HOME/.Trash"
+  /bin/mv "$legacy_app" "$HOME/.Trash/Plinth-$stamp.app"
+fi
+"$lsregister" -f "$app_path"
 echo "Installed standalone Plinth; no development supervisor or server started."
