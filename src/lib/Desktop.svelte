@@ -91,12 +91,17 @@
   else scheduleStill()
  }
  const frame=()=>new Promise(requestAnimationFrame)
+ const delay=(ms:number)=>new Promise(done=>setTimeout(done,ms))
  async function painted(){await frame();await frame()}
+ let revealing=0
  async function reveal(generation:number){
+  const own=++revealing
   covered=true
-  await painted()
+  // WebKit can hold back frames; never keep hover waiting on them.
+  await Promise.race([painted(),delay(3000)])
   // Allow the repainted layers to reach the screen; lifting the identical still is invisible.
-  await new Promise(done=>setTimeout(done,500))
+  await delay(500)
+  if(own!==revealing)return
   covered=false
   await invoke('reveal_desktop',{generation}).catch(error=>console.error('Desktop still:',error))
   scheduleStill()

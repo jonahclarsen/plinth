@@ -7,13 +7,21 @@ use objc2_app_kit::{NSImage, NSWindow, NSWindowOcclusionState};
 use objc2_foundation::NSError;
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+// A returning desktop normally repaints well within this. If its page never confirms (it
+// reloaded, or WebKit held back its frames), lift the still anyway rather than freeze.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 struct Cover {
     shown: bool,
-    announced: bool,
+    announced: Option<Instant>,
     generation: u64,
 }
 
@@ -22,35 +30,49 @@ enum Step {
     None,
     Show,
     Announce(u64),
+    Lift,
 }
 
 impl Cover {
-    fn update(&mut self, visible: bool) -> Step {
+    fn update(&mut self, visible: bool, now: Instant) -> Step {
         if !visible {
-            if self.announced {
+            if self.announced.take().is_some() {
                 // A reveal still on its way belongs to the visit that just ended.
-                self.announced = false;
                 self.generation += 1;
             }
             if !self.shown {
                 self.shown = true;
                 return Step::Show;
             }
-        } else if self.shown && !self.announced {
-            self.announced = true;
-            return Step::Announce(self.generation);
+        } else if self.shown {
+            match self.announced {
+                None => {
+                    self.announced = Some(now);
+                    return Step::Announce(self.generation);
+                }
+                Some(at) if now.duration_since(at) >= PATIENCE => {
+                    self.lift();
+                    return Step::Lift;
+                }
+                Some(_) => {}
+            }
         }
         Step::None
     }
 
     fn reveal(&mut self, generation: u64, visible: bool) -> bool {
-        let lift = visible && self.shown && self.announced && generation == self.generation;
+        let lift =
+            visible && self.shown && self.announced.is_some() && generation == self.generation;
         if lift {
-            self.shown = false;
-            self.announced = false;
-            self.generation += 1;
+            self.lift();
         }
         lift
+    }
+
+    fn lift(&mut self) {
+        self.shown = false;
+        self.announced = None;
+        self.generation += 1;
     }
 }
 
@@ -115,10 +137,9 @@ fn store(window: &WebviewWindow, image: &NSImage) -> Result<(), String> {
             }
             still.layer.setFrame(parent.bounds());
             unsafe { still.layer.setContents(Some(image)) };
-            if still.cover.update(is_visible(&ns)) == Step::Show {
-                still.layer.setHidden(false);
-            }
         });
+        // Showing and lifting belong to `update` alone: stepping the cover here could take a
+        // returning desktop's announcement without sending it.
     });
     Ok(())
 }
@@ -157,6 +178,7 @@ pub(super) async fn capture(window: WebviewWindow) -> Result<(), String> {
 
 /// Cover hidden desktops, and ask returning ones to say when they have painted.
 pub(super) fn update(app: &AppHandle) {
+    let now = Instant::now();
     STILLS.with_borrow_mut(|stills| {
         stills.retain(|label, still| {
             let Some(window) = app.get_webview_window(label) else {
@@ -167,9 +189,10 @@ pub(super) fn update(app: &AppHandle) {
             let Some(ns) = ns_window(&window) else {
                 return true;
             };
-            match still.cover.update(is_visible(&ns)) {
+            match still.cover.update(is_visible(&ns), now) {
                 Step::None => {}
                 Step::Show => without_animation(|| still.layer.setHidden(false)),
+                Step::Lift => without_animation(|| still.layer.setHidden(true)),
                 Step::Announce(generation) => {
                     let _ = window.emit_to(window.label(), "desktop-visible", generation);
                 }
@@ -192,25 +215,46 @@ pub(super) fn reveal(window: &WebviewWindow, generation: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cover, Step};
+    use super::{Cover, Step, PATIENCE};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn still_covers_hidden_desktops_until_the_current_visit_has_painted() {
+        let now = Instant::now();
         let mut cover = Cover::default();
-        assert_eq!(cover.update(true), Step::None);
-        assert_eq!(cover.update(false), Step::Show);
-        assert_eq!(cover.update(false), Step::None);
+        assert_eq!(cover.update(true, now), Step::None);
+        assert_eq!(cover.update(false, now), Step::Show);
+        assert_eq!(cover.update(false, now), Step::None);
         assert!(!cover.reveal(0, true));
-        assert_eq!(cover.update(true), Step::Announce(0));
-        assert_eq!(cover.update(true), Step::None);
+        assert_eq!(cover.update(true, now), Step::Announce(0));
+        assert_eq!(cover.update(true, now), Step::None);
         // Leaving before the webview painted keeps the cover for the next visit.
-        assert_eq!(cover.update(false), Step::None);
-        assert_eq!(cover.update(true), Step::Announce(1));
+        assert_eq!(cover.update(false, now), Step::None);
+        assert_eq!(cover.update(true, now), Step::Announce(1));
         assert!(!cover.reveal(0, true));
         assert!(!cover.reveal(1, false));
         assert!(cover.reveal(1, true));
-        assert_eq!(cover.update(true), Step::None);
-        assert_eq!(cover.update(false), Step::Show);
-        assert_eq!(cover.update(true), Step::Announce(2));
+        assert_eq!(cover.update(true, now), Step::None);
+        assert_eq!(cover.update(false, now), Step::Show);
+        assert_eq!(cover.update(true, now), Step::Announce(2));
+    }
+
+    #[test]
+    fn still_lifts_when_the_page_never_confirms() {
+        let now = Instant::now();
+        let mut cover = Cover::default();
+        assert_eq!(cover.update(false, now), Step::Show);
+        assert_eq!(cover.update(true, now), Step::Announce(0));
+        let almost = now + PATIENCE - Duration::from_millis(1);
+        assert_eq!(cover.update(true, almost), Step::None);
+        assert_eq!(cover.update(true, now + PATIENCE), Step::Lift);
+        assert_eq!(cover.update(true, now + PATIENCE), Step::None);
+        // A late confirmation changes nothing.
+        assert!(!cover.reveal(0, true));
+        assert_eq!(cover.update(false, now), Step::Show);
+        // Time spent away doesn't count toward the next visit.
+        let later = now + PATIENCE * 10;
+        assert_eq!(cover.update(true, later), Step::Announce(1));
+        assert_eq!(cover.update(true, later), Step::None);
     }
 }

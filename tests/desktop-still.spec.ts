@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test'
 import { demoAlbums } from '../src/lib/demo'
 import { defaultSettings } from '../src/lib/types'
 
-test('the resting desktop is captured once settled and lifted after it paints', async ({ page }) => {
- await page.addInitScript(({ albums, settings }) => {
+function fakeTauri(page: import('@playwright/test').Page) {
+ return page.addInitScript(({ albums, settings }) => {
   const callbacks = new Map<number, (event: unknown) => void>()
   const listeners: { event: string; handler: number }[] = []
   const calls: { command: string; args: any; enlarged: number }[] = []
@@ -28,6 +28,10 @@ test('the resting desktop is captured once settled and lifted after it paints', 
    emitTest: (event: string, payload: unknown) => { for (const l of listeners.filter(l => l.event === event)) callbacks.get(l.handler)?.({ event, id: l.handler, payload }) }
   })
  }, { albums: demoAlbums, settings: { ...defaultSettings, hoverSpeed: 1 } })
+}
+
+test('the resting desktop is captured once settled and lifted after it paints', async ({ page }) => {
+ await fakeTauri(page)
  await page.goto('/?desktop=1')
  await expect(page.locator('.desktop-cell')).toHaveCount(demoAlbums.length)
  const emit = (event: string, payload: unknown) => page.evaluate(([event, payload]) => (window as any).emitTest(event, payload), [event, payload] as const)
@@ -60,5 +64,18 @@ test('the resting desktop is captured once settled and lifted after it paints', 
  await expect(page.locator('.enlarged')).toHaveCount(0)
  await expect.poll(() => calls('reveal_desktop')).toMatchObject([{ args: { generation: 4 } }])
  await emit('desktop-pointer', { ...pointer, visible: true })
+ await expect(page.locator('.enlarged')).toHaveCount(1)
+})
+
+test('the still lifts even when WebKit holds back animation frames', async ({ page }) => {
+ await fakeTauri(page)
+ await page.goto('/?desktop=1')
+ await expect(page.locator('.desktop-cell')).toHaveCount(demoAlbums.length)
+ await page.evaluate(() => { window.requestAnimationFrame = () => 0 })
+ const box = (await page.locator('.desktop-cell').first().boundingBox())!
+ const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2, foregroundAllowed: true, visible: true }
+ await page.evaluate(() => (window as any).emitTest('desktop-visible', 7))
+ await expect.poll(() => page.evaluate(() => (window as any).calls.filter((c: any) => c.command === 'reveal_desktop')), { timeout: 6000 }).toMatchObject([{ args: { generation: 7 } }])
+ await page.evaluate(pointer => (window as any).emitTest('desktop-pointer', pointer), pointer)
  await expect(page.locator('.enlarged')).toHaveCount(1)
 })
