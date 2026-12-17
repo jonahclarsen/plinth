@@ -1,6 +1,8 @@
 //! WebKit releases a desktop's artwork while its Space is hidden and needs a moment to
 //! decode it again. A flat layer over the webview shows the resting desktop meanwhile.
 //! It costs only its bitmap: WindowServer composites it without waking the webview.
+//! The webview keeps drawing underneath but turns transparent while covered: its shadows
+//! would otherwise show through the still's and darken them.
 use block2::RcBlock;
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::{NSImage, NSWindow, NSWindowOcclusionState};
@@ -78,7 +80,18 @@ impl Cover {
 
 struct Still {
     layer: Retained<CALayer>,
+    webview: Retained<WKWebView>,
     cover: Cover,
+}
+
+impl Still {
+    // WebKit still paints and runs frames at zero opacity; only the screen stops showing it.
+    fn set_covered(&self, shown: bool) {
+        without_animation(|| {
+            self.layer.setHidden(!shown);
+            self.webview.setAlphaValue(if shown { 0. } else { 1. });
+        });
+    }
 }
 
 thread_local! {
@@ -105,7 +118,11 @@ fn without_animation(change: impl FnOnce()) {
     CATransaction::commit();
 }
 
-fn store(window: &WebviewWindow, image: &NSImage) -> Result<(), String> {
+fn store(
+    window: &WebviewWindow,
+    webview: &Retained<WKWebView>,
+    image: &NSImage,
+) -> Result<(), String> {
     // The window may have been replaced during the capture.
     if window
         .app_handle()
@@ -128,6 +145,7 @@ fn store(window: &WebviewWindow, image: &NSImage) -> Result<(), String> {
             layer.setZPosition(1.);
             Still {
                 layer,
+                webview: webview.clone(),
                 cover: Cover::default(),
             }
         });
@@ -152,13 +170,17 @@ pub(super) async fn capture(window: WebviewWindow) -> Result<(), String> {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
-            let webview = unsafe { &*webview.inner().cast::<WKWebView>() };
+            let Some(webview) = (unsafe { Retained::retain(webview.inner().cast::<WKWebView>()) })
+            else {
+                return;
+            };
             let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
             // Hidden webviews have no next screen update to wait for.
             unsafe { configuration.setAfterScreenUpdates(false) };
+            let captured = webview.clone();
             let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
                 let result = match unsafe { image.as_ref() } {
-                    Some(image) => store(&target, image),
+                    Some(image) => store(&target, &captured, image),
                     None => Err(unsafe { error.as_ref() }
                         .map(|e| e.localizedDescription().to_string())
                         .unwrap_or_else(|| "The desktop could not be captured".into())),
@@ -191,8 +213,8 @@ pub(super) fn update(app: &AppHandle) {
             };
             match still.cover.update(is_visible(&ns), now) {
                 Step::None => {}
-                Step::Show => without_animation(|| still.layer.setHidden(false)),
-                Step::Lift => without_animation(|| still.layer.setHidden(true)),
+                Step::Show => still.set_covered(true),
+                Step::Lift => still.set_covered(false),
                 Step::Announce(generation) => {
                     let _ = window.emit_to(window.label(), "desktop-visible", generation);
                 }
@@ -207,7 +229,7 @@ pub(super) fn reveal(window: &WebviewWindow, generation: u64) {
     STILLS.with_borrow_mut(|stills| {
         if let Some(still) = stills.get_mut(window.label()) {
             if still.cover.reveal(generation, visible) {
-                without_animation(|| still.layer.setHidden(true));
+                still.set_covered(false);
             }
         }
     });
