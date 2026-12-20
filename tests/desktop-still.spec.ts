@@ -20,6 +20,8 @@ function fakeTauri(page: import('@playwright/test').Page) {
      if (command === 'get_displays') return []
      if (command === 'plugin:event|listen') { listeners.push(args); return next++ }
      if (command === 'capture_desktop' || command === 'reveal_desktop') calls.push({ command, args, enlarged: document.querySelectorAll('.enlarged').length })
+     // Exact unless a test says the desktop was hidden.
+     if (command === 'capture_desktop') return (window as any).exact ?? true
      return null
     }
    },
@@ -78,4 +80,21 @@ test('the still lifts even when WebKit holds back animation frames', async ({ pa
  await expect.poll(() => page.evaluate(() => (window as any).calls.filter((c: any) => c.command === 'reveal_desktop')), { timeout: 6000 }).toMatchObject([{ args: { generation: 7 } }])
  await page.evaluate(pointer => (window as any).emitTest('desktop-pointer', pointer), pointer)
  await expect(page.locator('.enlarged')).toHaveCount(1)
+})
+
+test('a still taken while hidden is retaken once the desktop is back on screen', async ({ page }) => {
+ await fakeTauri(page)
+ await page.addInitScript(() => { (window as any).exact = false })
+ await page.goto('/?desktop=1')
+ await expect(page.locator('.desktop-cell')).toHaveCount(demoAlbums.length)
+ const calls = () => page.evaluate(() => (window as any).calls.filter((c: any) => c.command === 'capture_desktop').length)
+ await expect.poll(calls).toBe(1)
+ // No retrying while hidden.
+ await page.waitForTimeout(2500)
+ expect(await calls()).toBe(1)
+ await page.evaluate(() => { (window as any).exact = true; (window as any).emitTest('desktop-visible', 1) })
+ await expect.poll(calls, { timeout: 6000 }).toBe(2)
+ // Exact now, so it stays.
+ await page.waitForTimeout(2500)
+ expect(await calls()).toBe(2)
 })

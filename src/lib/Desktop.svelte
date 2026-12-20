@@ -85,8 +85,11 @@
   if(!grid||!resting())return
   await Promise.all(Array.from(grid.querySelectorAll('img'),img=>img.complete||new Promise(done=>{img.addEventListener('load',done,{once:true});img.addEventListener('error',done,{once:true})})))
   if(key!==stillKey||!grid||!resting())return
-  try{await invoke('capture_desktop')}catch(error){console.error('Desktop still:',error);return}
+  let exact:boolean
+  try{exact=await invoke<boolean>('capture_desktop')}catch(error){console.error('Desktop still:',error);return}
   if(key!==stillKey)return
+  // A hidden desktop gets WebKit's slightly different rendering; returning retakes it.
+  if(!exact)return
   if(resting())stillSaved=key
   else scheduleStill()
  }

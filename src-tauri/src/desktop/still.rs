@@ -3,8 +3,11 @@
 //! It costs only its bitmap: WindowServer composites it without waking the webview.
 //! The webview keeps drawing underneath but turns transparent while covered: its shadows
 //! would otherwise show through the still's and darken them.
+//! The still is the window's own composited pixels whenever it is on screen, so it matches
+//! exactly; WebKit's snapshot renderer scales artwork and blurs shadows a little
+//! differently, so it only serves when the window is hidden.
 use block2::RcBlock;
-use objc2::{rc::Retained, MainThreadMarker};
+use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
 use objc2_app_kit::{NSImage, NSWindow, NSWindowOcclusionState};
 use objc2_foundation::NSError;
 use objc2_quartz_core::{CALayer, CATransaction};
@@ -121,7 +124,7 @@ fn without_animation(change: impl FnOnce()) {
 fn store(
     window: &WebviewWindow,
     webview: &Retained<WKWebView>,
-    image: &NSImage,
+    image: &AnyObject,
 ) -> Result<(), String> {
     // The window may have been replaced during the capture.
     if window
@@ -162,7 +165,8 @@ fn store(
     Ok(())
 }
 
-pub(super) async fn capture(window: WebviewWindow) -> Result<(), String> {
+/// Whether the still is exact: the window's own pixels rather than WebKit's snapshot.
+pub(super) async fn capture(window: WebviewWindow) -> Result<bool, String> {
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
     let target = window.clone();
     window
@@ -174,13 +178,20 @@ pub(super) async fn capture(window: WebviewWindow) -> Result<(), String> {
             else {
                 return;
             };
+            if let Some(image) = composited(&target, &webview) {
+                use foreign_types::ForeignType;
+                // A CGImage is valid layer contents.
+                let contents = unsafe { &*(image.as_ptr() as *const AnyObject) };
+                let _ = sender.try_send(store(&target, &webview, contents).map(|()| true));
+                return;
+            }
             let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
             // Hidden webviews have no next screen update to wait for.
             unsafe { configuration.setAfterScreenUpdates(false) };
             let captured = webview.clone();
             let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
                 let result = match unsafe { image.as_ref() } {
-                    Some(image) => store(&target, &captured, image),
+                    Some(image) => store(&target, &captured, image).map(|()| false),
                     None => Err(unsafe { error.as_ref() }
                         .map(|e| e.localizedDescription().to_string())
                         .unwrap_or_else(|| "The desktop could not be captured".into())),
@@ -196,6 +207,48 @@ pub(super) async fn capture(window: WebviewWindow) -> Result<(), String> {
         .recv()
         .await
         .unwrap_or_else(|| Err("The desktop closed before it was captured".into()))
+}
+
+// What the screen shows of the window, while it is on screen showing the live webview.
+fn composited(
+    window: &WebviewWindow,
+    webview: &WKWebView,
+) -> Option<core_graphics::image::CGImage> {
+    use core_graphics::{
+        geometry::{CGPoint, CGRect, CGSize},
+        window::{
+            create_image, kCGWindowImageBestResolution, kCGWindowImageBoundsIgnoreFraming,
+            kCGWindowListOptionIncludingWindow,
+        },
+    };
+    let ns = ns_window(window)?;
+    let covered = STILLS.with_borrow(|stills| {
+        stills
+            .get(window.label())
+            .is_some_and(|still| still.cover.shown)
+    });
+    if covered || !is_visible(&ns) || webview.alphaValue() < 1. {
+        return None;
+    }
+    let null = CGRect::new(
+        &CGPoint::new(f64::INFINITY, f64::INFINITY),
+        &CGSize::new(0., 0.),
+    );
+    let image = create_image(
+        null,
+        kCGWindowListOptionIncludingWindow,
+        ns.windowNumber() as u32,
+        kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution,
+    )?;
+    // Anything but the whole window at full resolution would no longer match.
+    let size = ns.frame().size;
+    let scale = ns.backingScaleFactor();
+    let full = image.width() == (size.width * scale).round() as usize
+        && image.height() == (size.height * scale).round() as usize;
+    // A refused capture comes back empty; WebKit's snapshot still works then.
+    let data = image.data();
+    let drawn = image.bits_per_pixel() == 32 && data.bytes().iter().any(|&byte| byte != 0);
+    (full && drawn).then_some(image)
 }
 
 /// Cover hidden desktops, and ask returning ones to say when they have painted.

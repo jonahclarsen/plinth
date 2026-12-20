@@ -161,7 +161,12 @@ fn probe(app: &tauri::AppHandle) -> Result<(), String> {
         );
         ns.setAlphaValue(0.);
         ns.orderFrontRegardless();
-        ns.setLevel(25);
+        ns.setLevel(
+            std::env::var("STILL_PROBE_LEVEL")
+                .ok()
+                .and_then(|l| l.parse().ok())
+                .unwrap_or(25),
+        );
         ns.setAlphaValue(1.);
         ns.setIgnoresMouseEvents(true);
         ns.orderFrontRegardless();
@@ -254,7 +259,19 @@ fn probe(app: &tauri::AppHandle) -> Result<(), String> {
         js(&window, "document.visibilityState")
     );
     if drawn == 0 {
-        return Err("The probe page never drew".into());
+        let shown = window.clone();
+        let state = main_thread(app, move || {
+            let ns = ns(&shown);
+            format!(
+                "visible {}, occlusion {:?}, on the active Space {}",
+                ns.isVisible(),
+                ns.occlusionState(),
+                ns.isOnActiveSpace()
+            )
+        });
+        return Err(format!(
+            "The probe page never drew; is the screen locked? ({state})"
+        ));
     }
 
     tauri::async_runtime::block_on(still::capture(window.clone()))
@@ -292,6 +309,19 @@ fn probe(app: &tauri::AppHandle) -> Result<(), String> {
         || color_difference(patch(&lifted), patch(&live)) < 30.
     {
         return Err("The still didn't cover the returning page".into());
+    }
+    // Everything but the patch, which changed on purpose.
+    let mut largest: f64 = 0.;
+    for (i, (a, b)) in covered.iter().zip(&lifted).enumerate() {
+        let (x, y) = ((i % width) as f64 / scale, (i / width) as f64 / scale);
+        if x < 28. && y < 28. {
+            continue;
+        }
+        largest = largest.max(color_difference(*a, *b));
+    }
+    println!("largest channel difference, covered vs live: {largest}");
+    if largest > 2. {
+        return Err("The still isn't pixel-identical to the live desktop".into());
     }
     if shadow > 0.05 {
         return Err("The still's shadows don't match the live desktop".into());

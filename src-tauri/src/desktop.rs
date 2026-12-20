@@ -12,15 +12,17 @@ mod cursor;
 #[path = "desktop/still.rs"]
 mod still;
 
-/// Keep a flat picture of the resting desktop to show until its webview repaints.
+/// Keep a flat picture of the resting desktop to show until its webview repaints. Returns
+/// whether it is exact; an inexact one should be taken again once the desktop is on screen.
 #[tauri::command]
-pub async fn capture_desktop(window: tauri::WebviewWindow) -> Result<(), String> {
+pub async fn capture_desktop(window: tauri::WebviewWindow) -> Result<bool, String> {
     if !window.label().starts_with("desktop-") {
         return Err("Only desktop windows can be captured".into());
     }
     #[cfg(target_os = "macos")]
-    still::capture(window).await?;
-    Ok(())
+    return still::capture(window).await;
+    #[cfg(not(target_os = "macos"))]
+    Ok(true)
 }
 
 /// The webview has painted again since the given `desktop-visible` event.
