@@ -46,11 +46,33 @@ test('the editor offers iTunes artwork beside your file and switches between the
  // Typing waits for a pause before searching, and a miss says so.
  await page.getByLabel('Album title').pressSequentially('zzz');await expect(page.getByRole('status').filter({hasText:'No match'})).toBeVisible()
  expect(searches).toHaveLength(2)
- await page.getByLabel('Artist').fill('');await expect(page.getByRole('group',{name:'Artwork source'})).toHaveCount(0)
+ await page.getByLabel('Artist',{exact:true}).fill('');await expect(page.getByRole('group',{name:'Artwork source'})).toHaveCount(0)
 })
 test('an unavailable iTunes search leaves the editor usable',async({page})=>{
  await page.route('https://itunes.apple.com/search?**',route=>route.fulfill({status:403,body:''}))
  await page.goto('/?demo=1');await page.getByRole('button',{name:'Edit Soft Focus',exact:true}).click()
  await expect(page.getByRole('status').filter({hasText:'Search unavailable'})).toBeVisible()
  await expect(page.getByRole('button',{name:'Use your file'})).toHaveAttribute('aria-pressed','true')
+})
+test('Add artwork finds an album by name and adds it with its date',async({page})=>{
+ const {searches,downloads}=await mockItunes(page)
+ await page.goto('/?demo=1');await page.keyboard.press('Meta+a')
+ const dialog=page.getByRole('dialog',{name:'Add artwork'})
+ await page.getByLabel('Album and artist').fill('Soft Focus Mira Vale');await page.keyboard.press('Enter')
+ const results=dialog.locator('.add-result')
+ // Best match first; other artists and the single sharing the album's cover are left out.
+ await expect(results).toHaveCount(2);expect(searches).toHaveLength(1)
+ await expect(results.first()).toContainText('Soft FocusMira Vale · 2020');await expect(results.nth(1)).toContainText('Soft Focus (Deluxe Edition)Mira Vale · 2021')
+ await results.first().click();await expect(dialog).not.toBeVisible()
+ await expect(page.getByRole('status')).toContainText('Added Soft Focus')
+ expect(downloads).toEqual([art('standard').replace('100x100','10000x10000')])
+ // The new album carries the found title, artist and release date.
+ const cards=page.getByRole('button',{name:'Edit Soft Focus',exact:true});await expect(cards).toHaveCount(2)
+ await cards.last().click();await expect(page.getByLabel('Release date')).toHaveValue('2020-01-10');await expect(page.getByLabel('Artist',{exact:true})).toHaveValue('Mira Vale')
+ await page.keyboard.press('Escape')
+ // Adding the same cover again doesn't duplicate it; files stay available below the results.
+ await page.keyboard.press('Meta+a');await results.first().click()
+ await expect(page.getByRole('status')).toContainText('already in your collection');await expect(cards).toHaveCount(2)
+ await page.keyboard.press('Meta+a');const picker=page.waitForEvent('filechooser');await dialog.getByRole('button',{name:'Choose files'}).click();await picker
+ await expect(dialog).not.toBeVisible()
 })

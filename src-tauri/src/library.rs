@@ -258,7 +258,7 @@ pub fn replace_artwork(
     let artwork = prepare_artwork(dir, path)?;
     use_artwork(dir, library, id, artwork)
 }
-/// Replaces an album's artwork with a cover downloaded from the iTunes Search API.
+/// Replaces an album's artwork with a cover downloaded from Apple Music or Deezer.
 pub fn replace_artwork_download(
     dir: &Path,
     library: &mut Library,
@@ -266,14 +266,38 @@ pub fn replace_artwork_download(
     bytes: Vec<u8>,
     source: &str,
 ) -> Result<Album, String> {
-    let url = tauri::Url::parse(source).map_err(|_| "Invalid artwork address")?;
-    let host = url.host_str().unwrap_or_default();
-    if url.scheme() != "https" || !(host == "mzstatic.com" || host.ends_with(".mzstatic.com")) {
-        return Err("Artwork must come from Apple's image server".into());
+    if !crate::lookup::trusted_image(source) {
+        return Err("Artwork must come from Apple Music or Deezer".into());
     }
-    let mut artwork = prepare_artwork_bytes(dir, bytes, "itunes.jpg")?;
+    let mut artwork = prepare_artwork_bytes(dir, bytes, "artwork.jpg")?;
     artwork.source = source.to_owned();
     use_artwork(dir, library, id, artwork)
+}
+/// Adds an album found by name, with its downloaded cover, title, artist and release date.
+/// Returns the album and whether it was new; the same cover already in the library is reused.
+pub fn add_found(
+    dir: &Path,
+    library: &mut Library,
+    found: &crate::lookup::Found,
+    bytes: Vec<u8>,
+) -> Result<(Album, bool), String> {
+    let id = format!("{:x}", Sha256::digest(&bytes));
+    if let Some(existing) = library.albums.iter().find(|a| a.id == id || (!a.source.is_empty() && a.source == found.full)) {
+        return Ok((existing.clone(), false));
+    }
+    let mut album = prepare_artwork_bytes(dir, bytes, "artwork.jpg")?;
+    album.title = found.title.trim().to_owned();
+    album.artist = found.artist.trim().to_owned();
+    album.date = found.date.clone();
+    album.source = found.full.clone();
+    if album.title.is_empty() {
+        return Err("This album has no title".into());
+    }
+    let mut updated = library.clone();
+    updated.albums.push(album.clone());
+    save(dir, &updated)?;
+    *library = updated;
+    Ok((album, true))
 }
 fn use_artwork(
     dir: &Path,

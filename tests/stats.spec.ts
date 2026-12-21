@@ -25,10 +25,11 @@ test('Stats charts switch between years and months and settings returns to the p
  await page.locator('.settings-dialog .appearance-options').click();await expect(page.locator('.settings-dialog')).toBeVisible()
  await page.mouse.click(5,5);await expect(page.locator('.settings-dialog')).not.toBeVisible()
  await expect(page.locator('.stats-page')).toBeVisible()
- const picker=page.waitForEvent('filechooser');await page.keyboard.press('Meta+a');await picker
- await expect(page.locator('.album-grid')).toBeVisible()
+ const addDialog=page.getByRole('dialog',{name:'Add artwork'})
+ await page.keyboard.press('Meta+a');await expect(addDialog).toBeVisible()
+ await expect(page.locator('.album-grid')).toBeVisible();await page.keyboard.press('Escape')
  await page.getByRole('button',{name:'Appearance',exact:true}).click()
- const clickPicker=page.waitForEvent('filechooser');await page.locator('.header-actions').getByRole('button',{name:'Add artwork',exact:true}).click();await clickPicker
+ await page.locator('.header-actions').getByRole('button',{name:'Add artwork',exact:true}).click();await expect(addDialog).toBeVisible()
  await expect(page.locator('.album-grid')).toBeVisible()
 })
 

@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { defaultSettings, type Album, type Library, type Settings } from './types'
 import { demoAlbums } from './demo'
 import { BrowserHistory, type HistoryView } from './history'
+import type { Found } from './lookup'
 export const native = isTauri()
 let dataDir = ''
 let browserLibrary: Library = { albums: new URLSearchParams(location.search).has('demo') ? demoAlbums : [], settings: structuredClone(defaultSettings) }
@@ -55,6 +56,17 @@ export async function downloadArtwork(album:Album,source:string):Promise<Album>{
  const bytes=new Uint8Array(await response.arrayBuffer())
  if(native)return invoke('download_artwork',bytes,{headers:{'plinth-album':album.id,'plinth-source':source}})
  return replaceArtwork(album,new File([bytes],'itunes.jpg',{type:'image/jpeg'}),source)
+}
+// Adds an album found by name with its full-size cover, title, artist and release date. `added` is false when the cover is already in the collection.
+export async function addFoundAlbum(found:Found):Promise<{album:Album;added:boolean}>{
+ if(native)return invoke('add_found_album',{found})
+ const existing=browserLibrary.albums.find(a=>a.source===found.full);if(existing)return {album:existing,added:false}
+ const response=await fetch(found.full);if(!response.ok)throw new Error(`Artwork returned ${response.status}`)
+ const digest=await crypto.subtle.digest('SHA-256',await response.clone().arrayBuffer());const id=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+ const album:Album={id,title:found.title,artist:found.artist,date:found.date,url:'',playlist:'',cover:'',original:'',enabled:true}
+ browserLibrary.albums.push(album)
+ const updated=await replaceArtwork(album,new File([await response.blob()],'artwork.jpg',{type:'image/jpeg'}),found.full)
+ return {album:updated,added:true}
 }
 // Switches back to a local original the album used before; originals are never deleted, so it is re-imported from storage.
 export async function restoreArtwork(album:Album,local:Album):Promise<Album>{

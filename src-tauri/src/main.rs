@@ -4,6 +4,7 @@ mod desktop;
 mod displays;
 mod history;
 mod library;
+mod lookup;
 mod music;
 mod permissions;
 mod spaces;
@@ -647,6 +648,42 @@ async fn download_artwork(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn search_albums(
+    window: tauri::WebviewWindow,
+    query: String,
+    country: String,
+) -> Result<Vec<lookup::Found>, String> {
+    editor(&window)?;
+    tauri::async_runtime::spawn_blocking(move || lookup::search(&query, &country))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[derive(serde::Serialize)]
+struct Added {
+    album: Album,
+    added: bool,
+}
+#[tauri::command]
+async fn add_found_album(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    found: lookup::Found,
+) -> Result<Added, String> {
+    editor(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = lookup::download(&found.full)?;
+        let store = app.state::<Store>();
+        let mut lib = store.library.lock().map_err(|e| e.to_string())?;
+        let (album, added) = library::add_found(&store.dir, &mut lib, &found, bytes)?;
+        if added {
+            broadcast(&app, &lib);
+        }
+        Ok(Added { album, added })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn reveal_artwork(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
@@ -865,6 +902,8 @@ fn main() {
             quit_app,
             replace_artwork,
             download_artwork,
+            search_albums,
+            add_found_album,
             reveal_artwork,
             show_alert,
             get_displays,

@@ -16,6 +16,7 @@ sha2 = "0.10"
 regex = "1"
 dirs = "6"
 rfd = "0.15"
+ureq = "2"
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

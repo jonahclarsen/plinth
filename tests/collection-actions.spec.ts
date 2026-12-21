@@ -37,32 +37,36 @@ test('albums can open a playlist by name instead of the album',async({page})=>{
  await expect(page.getByLabel('Playlist')).toHaveValue('Late Night Drive')
 })
 
-test('Command-A adds artwork from Collection and keeps Select All in text fields',async({page})=>{
+test('Command-A opens Add artwork from Collection and keeps Select All in text fields',async({page})=>{
  await page.goto('/?demo=1')
  const add=page.locator('.header-actions').getByRole('button',{name:'Add artwork',exact:true})
  await expect(add.locator('kbd')).toHaveText('Cmd A')
  await expect(add).toHaveAttribute('aria-keyshortcuts','Meta+A Control+A')
  await expect(add.locator('kbd svg')).toHaveCount(1)
- let pickers=0;page.on('filechooser',()=>pickers++)
- const picker=page.waitForEvent('filechooser')
- await page.keyboard.press('Meta+a');await picker
- expect(pickers).toBe(1)
+ const dialog=page.getByRole('dialog',{name:'Add artwork'})
+ let opened=0
+ const press=async()=>{await page.keyboard.press('Meta+a');if(await dialog.isVisible()){opened++;await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible()}}
+ await page.keyboard.press('Meta+a');await expect(dialog).toBeVisible();opened++
+ const query=page.getByLabel('Album and artist');await expect(query).toBeFocused()
+ await query.fill('Mira');await page.keyboard.press('Meta+a')
+ await expect.poll(()=>query.evaluate((input:HTMLInputElement)=>input.selectionEnd!-input.selectionStart!)).toBe(4)
+ await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible()
  const search=page.getByRole('searchbox')
  await search.fill('Soft Focus');await page.keyboard.press('Meta+a')
  await expect.poll(()=>search.evaluate((input:HTMLInputElement)=>input.selectionEnd!-input.selectionStart!)).toBe(10)
- expect(pickers).toBe(1)
+ expect(opened).toBe(1)
  await page.getByRole('button',{name:'Edit Soft Focus',exact:true}).click()
  const title=page.getByLabel('Album title')
  await title.focus();await page.keyboard.press('Meta+a')
  await expect.poll(()=>title.evaluate((input:HTMLInputElement)=>input.selectionEnd!-input.selectionStart!)).toBe(10)
- expect(pickers).toBe(1)
+ expect(opened).toBe(1)
  await page.keyboard.press('Escape')
  await page.getByRole('button',{name:'Edit Soft Focus',exact:true}).click()
  await page.getByRole('button',{name:'View original artwork',exact:true}).click()
- await page.keyboard.press('Meta+a');expect(pickers).toBe(1)
+ await press();expect(opened).toBe(1)
  await page.keyboard.press('Escape');await page.keyboard.press('Escape')
  await page.getByRole('button',{name:'Settings',exact:true}).click()
- await page.keyboard.press('Meta+a');expect(pickers).toBe(1)
+ await press();expect(opened).toBe(1)
 })
 
 test('the editor saves as you type, coalescing edits, and Enter closes it',async({page})=>{
